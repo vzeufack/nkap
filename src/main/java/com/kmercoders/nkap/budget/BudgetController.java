@@ -5,6 +5,7 @@ import com.kmercoders.nkap.appuser.AppUser;
 import com.kmercoders.nkap.appuser.AppUserService;
 import com.kmercoders.nkap.category.BudgetCategory;
 import com.kmercoders.nkap.category.Category;
+import com.kmercoders.nkap.category.CategoryFunding;
 import com.kmercoders.nkap.category.CategoryService;
 import com.kmercoders.nkap.transaction.Direction;
 import com.kmercoders.nkap.transaction.TransactionService;
@@ -16,6 +17,7 @@ import java.time.LocalDate;
 import java.time.Month;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -195,6 +197,34 @@ public class BudgetController {
         model.addAttribute("planStatus", planStatus);
         model.addAttribute("spentSoFar", spentSoFar);
         model.addAttribute("canAutoAllocate", categoryService.hasFundsToAutoAllocate(budget));
+        model.addAttribute("categoryFunding", computeCategoryFunding(budget, transactions));
+    }
+
+    /**
+     * Funding status per expense category (keyed by category id), based on the net of transfers and
+     * balance adjustments into each category within this budget. Spending (STANDARD transactions) is
+     * excluded so a funded category doesn't look underfunded once money is spent from it.
+     */
+    private Map<Long, CategoryFunding> computeCategoryFunding(Budget budget, List<TransactionSummaryDTO> transactions) {
+        Map<Long, BigDecimal> fundedByCategoryId = new HashMap<>();
+        for (TransactionSummaryDTO tx : transactions) {
+            if (tx.getTransactionType() == TransactionType.STANDARD || tx.getCategoryId() == null) {
+                continue;
+            }
+            BigDecimal signedAmount = tx.getDirection() == Direction.CREDIT ? tx.getAmount() : tx.getAmount().negate();
+            fundedByCategoryId.merge(tx.getCategoryId(), signedAmount, BigDecimal::add);
+        }
+
+        Map<Long, CategoryFunding> categoryFunding = new HashMap<>();
+        for (BudgetCategory bc : budget.getBudgetCategories()) {
+            if (bc.getCategory().getGroup().isDefault()) {
+                continue;
+            }
+            Long categoryId = bc.getCategory().getId();
+            categoryFunding.put(categoryId,
+                CategoryFunding.of(bc.getAllocation(), fundedByCategoryId.getOrDefault(categoryId, BigDecimal.ZERO)));
+        }
+        return categoryFunding;
     }
 
     @PostMapping("/create/{month}/{year}")

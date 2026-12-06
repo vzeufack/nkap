@@ -421,6 +421,38 @@
     color: var(--text-dark);
 }
 
+/* Category funding progress bar (under the category name) */
+.cat-funding {
+    margin-top: 4px;
+    max-width: 160px;
+    height: 4px;
+    border-radius: 2px;
+    background: #eef2f6;
+    overflow: hidden;
+}
+
+.cat-funding-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.2s;
+}
+
+.cat-funding--unfunded {
+    background: rgba(231, 76, 60, 0.18);
+}
+
+.cat-funding--partial .cat-funding-fill {
+    background: var(--nkap-orange);
+}
+
+.cat-funding--funded .cat-funding-fill {
+    background: var(--nkap-green);
+}
+
+.cat-funding--overfunded .cat-funding-fill {
+    background: var(--nkap-blue);
+}
+
 .cat-allocated {
     padding: 9px 18px;
     text-align: right;

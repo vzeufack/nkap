@@ -25,15 +25,24 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kmercoders.nkap.category.BudgetCategory;
 import com.kmercoders.nkap.category.BudgetCategoryRepository;
 import com.kmercoders.nkap.category.Category;
+import com.kmercoders.nkap.category.CategoryFunding;
 import com.kmercoders.nkap.category.CategoryRepository;
 import com.kmercoders.nkap.group.Group;
 import com.kmercoders.nkap.group.GroupRepository;
+import com.kmercoders.nkap.transaction.Direction;
+import com.kmercoders.nkap.transaction.Transaction;
+import com.kmercoders.nkap.transaction.TransactionRepository;
+import com.kmercoders.nkap.transaction.TransactionType;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -50,6 +59,8 @@ class BudgetControllerTest {
     @Autowired private GroupRepository groupRepository;
     @Autowired private CategoryRepository categoryRepository;
     @Autowired private BudgetCategoryRepository budgetCategoryRepository;
+    @Autowired private TransactionRepository transactionRepository;
+    @Autowired private ObjectMapper objectMapper;
 
     private static final String EMAIL    = "budget_user@example.com";
     private static final String PASSWORD = "somepassword";
@@ -65,6 +76,7 @@ class BudgetControllerTest {
 
     @BeforeEach  // only clears budgets between tests — user stays intact
     void setUp() {
+        transactionRepository.deleteAll();
         budgetRepository.deleteAll();
         budgetCategoryRepository.deleteAll();
         categoryRepository.deleteAll();
@@ -389,5 +401,82 @@ class BudgetControllerTest {
                 .anyMatch(g -> "January Group".equals(g.getName()))).isTrue();
         assertThat(februaryGroups.stream()
                 .anyMatch(g -> "Income".equals(g.getName()) && g.isDefault())).isTrue();
+    }
+
+    // ── Category funding indicator ─────────────────────────────────────────────
+
+    private Long createCategoryAndGetId(Long budgetId, Long groupId, String body) throws Exception {
+        String response = mockMvc.perform(post("/budgets/{budgetId}/groups/{groupId}/categories", budgetId, groupId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(response).get("id").asLong();
+    }
+
+    private void transfer(Long budgetId, Long sourceCategoryId, Long targetCategoryId, String amount) throws Exception {
+        mockMvc.perform(post("/budgets/{budgetId}/categories/transfer", budgetId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"sourceCategoryId\":%d,\"targetCategoryId\":%d,\"amount\":%s}"
+                        .formatted(sourceCategoryId, targetCategoryId, amount)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @WithMockUser(username = EMAIL)
+    @SuppressWarnings("unchecked")
+    void showBudget_shouldExposeFundingStatusPerExpenseCategory() throws Exception {
+        mockMvc.perform(post("/budgets/create/{month}/{year}", MONTH, YEAR).with(csrf()))
+                .andExpect(status().is3xxRedirection());
+        Budget budget = budgetRepository.findAll().stream()
+                .filter(b -> b.getMonth() == MONTH && b.getYear() == YEAR)
+                .findFirst().orElseThrow();
+        Long budgetId = budget.getId();
+
+        Group incomeGroup = groupRepository.findByBudgetsId(budgetId).get(0);
+        mockMvc.perform(post("/budgets/{budgetId}/groups", budgetId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"Living\"}"))
+                .andExpect(status().isOk());
+        Group livingGroup = groupRepository.findByBudgetsId(budgetId).stream()
+                .filter(g -> "Living".equals(g.getName()))
+                .findFirst().orElseThrow();
+
+        Long salaryId    = createCategoryAndGetId(budgetId, incomeGroup.getId(), "{\"name\":\"Salary\",\"allocation\":3000.00,\"balance\":2000.00}");
+        Long groceriesId = createCategoryAndGetId(budgetId, livingGroup.getId(), "{\"name\":\"Groceries\",\"allocation\":200.00}");
+        Long rentId      = createCategoryAndGetId(budgetId, livingGroup.getId(), "{\"name\":\"Rent\",\"allocation\":1200.00}");
+        // Initial balance creates an ADJUSTMENT, which counts as funding
+        Long funId       = createCategoryAndGetId(budgetId, livingGroup.getId(), "{\"name\":\"Fun\",\"allocation\":100.00,\"balance\":130.00}");
+        Long giftsId     = createCategoryAndGetId(budgetId, livingGroup.getId(), "{\"name\":\"Gifts\",\"allocation\":50.00}");
+
+        transfer(budgetId, salaryId, groceriesId, "100.00");
+        transfer(budgetId, salaryId, rentId, "1200.00");
+
+        // Spending must not reduce how funded a category is
+        BudgetCategory groceriesBc = budgetCategoryRepository.findByBudgetIdAndCategoryId(budgetId, groceriesId).orElseThrow();
+        transactionRepository.save(new Transaction(new BigDecimal("80.00"), LocalDate.of(YEAR, MONTH, 10),
+                Direction.DEBIT, TransactionType.STANDARD, null, null, groceriesBc, budget));
+
+        MvcResult result = mockMvc.perform(get("/budgets/{month}/{year}", MONTH, YEAR)
+                    .header("HX-Request", "true"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        Map<Long, CategoryFunding> funding =
+                (Map<Long, CategoryFunding>) result.getModelAndView().getModel().get("categoryFunding");
+
+        assertThat(funding).doesNotContainKey(salaryId);
+        assertThat(funding.get(groceriesId).getStatus()).isEqualTo(CategoryFunding.Status.PARTIAL);
+        assertThat(funding.get(groceriesId).getFunded()).isEqualByComparingTo("100.00");
+        assertThat(funding.get(groceriesId).getPercent()).isEqualTo(50);
+        assertThat(funding.get(rentId).getStatus()).isEqualTo(CategoryFunding.Status.FUNDED);
+        assertThat(funding.get(funId).getStatus()).isEqualTo(CategoryFunding.Status.OVERFUNDED);
+        assertThat(funding.get(giftsId).getStatus()).isEqualTo(CategoryFunding.Status.UNFUNDED);
+
+        String html = result.getResponse().getContentAsString();
+        assertThat(html)
+                .contains("cat-funding--partial", "cat-funding--funded", "cat-funding--overfunded", "cat-funding--unfunded")
+                .contains("$100.00 of $200.00 funded")
+                .contains("$130.00 of $100.00 funded \u2014 $30.00 over");
     }
 }

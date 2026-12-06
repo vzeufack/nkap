@@ -153,7 +153,18 @@
                                                     th:with="hasTransactions=${categoryIdsWithTransactions != null and categoryIdsWithTransactions.contains(bc.category.id)},
                                                              hasBalance=${bc.category.balance != 0}"
                                                     class="cat-row">
-                                                    <td class="cat-name" th:text="${bc.category.name}">Category</td>
+                                                    <td class="cat-name"
+                                                        th:with="funding=${categoryFunding != null ? categoryFunding[bc.category.id] : null}">
+                                                        <span th:text="${bc.category.name}">Category</span>
+                                                        <div class="cat-funding"
+                                                             th:if="${funding != null and funding.visible}"
+                                                             th:classappend="${'cat-funding--' + funding.cssModifier}"
+                                                             role="progressbar" aria-valuemin="0" aria-valuemax="100"
+                                                             th:attr="aria-valuenow=${funding.percent},aria-label=${funding.tooltip},title=${funding.tooltip}">
+                                                            <div class="cat-funding-fill"
+                                                                 th:style="${'width: ' + funding.percent + '%'}"></div>
+                                                        </div>
+                                                    </td>
                                                     <td class="cat-allocated"
                                                         th:text="${'$' + #numbers.formatDecimal(bc.allocation, 1, 'COMMA', 2, 'POINT')}">$0.00</td>
                                                     <td class="cat-balance"
