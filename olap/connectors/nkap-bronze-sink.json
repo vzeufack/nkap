@@ -1,0 +1,20 @@
+{
+  "connector.class": "io.debezium.connector.jdbc.JdbcSinkConnector",
+  "tasks.max": "1",
+
+  "connection.url": "${file:/opt/secrets/connect.properties:olap_url}",
+  "connection.username": "${file:/opt/secrets/connect.properties:olap_user}",
+  "connection.password": "${file:/opt/secrets/connect.properties:olap_password}",
+
+  "topics.regex": "nkap\\.public\\..*",
+
+  "insert.mode": "insert",
+  "primary.key.mode": "none",
+  "delete.enabled": "false",
+  "schema.evolution": "none",
+
+  "transforms": "route",
+  "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+  "transforms.route.regex": "nkap\\.public\\.(.*)",
+  "transforms.route.replacement": "bronze_$1"
+}

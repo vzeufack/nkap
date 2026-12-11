@@ -1,6 +1,21 @@
+name: nkap
 services:
   db:
     image: postgres:18
+    # Enable logical decoding for Debezium
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=4
+      - -c
+      - max_wal_senders=4
+      # Safety cap: if the connector is down long enough for the slot to hold back
+      # more than 2GB of WAL, Postgres invalidates the slot instead of filling the disk.
+      # The cost: you then have to re-snapshot (README "Full reset").
+      - -c
+      - max_slot_wal_keep_size=2GB
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB}

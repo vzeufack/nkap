@@ -1,0 +1,113 @@
+# Nkap OLAP / CDC stack: Kafka (KRaft) + Kafka Connect (Debezium) + OLAP Postgres
+# Run from the olap/ folder:
+#   docker compose -f docker-compose.olap.yml --env-file .env up -d
+#
+# The Connect container joins the OLTP stack's network so it can reach the OLTP Postgres.
+# Find that network name with:  docker network ls   (usually <oltp-project-folder>_default)
+
+name: nkap-olap
+
+services:
+  kafka:
+    image: apache/kafka:${KAFKA_VERSION:-3.9.1}
+    container_name: nkap-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # Single broker: every internal topic has one replica
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # One partition per topic keeps every table's changes in strict order
+      KAFKA_NUM_PARTITIONS: 1
+      # How long change events stay in Kafka = how long the sink can be down without losing data
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    volumes:
+      # Must persist: Connect stores connector offsets in Kafka. Losing them triggers a re-snapshot.
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks: [olap]
+
+  connect:
+    image: quay.io/debezium/connect:${DEBEZIUM_VERSION:-3.5}
+    container_name: nkap-connect
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+      olap-db:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: nkap-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      HEAP_OPTS: "-Xms256m -Xmx768m"
+      # Lets connector configs read passwords from a mounted file (${file:...})
+      # so they never appear in the REST API or in git.
+      CONNECT_CONFIG_PROVIDERS: file
+      CONNECT_CONFIG_PROVIDERS_FILE_CLASS: org.apache.kafka.common.config.provider.FileConfigProvider
+    volumes:
+      - ./connect/secrets.properties:/opt/secrets/connect.properties:ro
+    ports:
+      # REST API has no authentication: bind to localhost only, reach it over Tailscale SSH
+      - "127.0.0.1:8083:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/ > /dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 45s
+    networks: [olap, oltp]
+
+  olap-db:
+    image: postgres:${POSTGRES_VERSION:-18}
+    container_name: nkap-olap-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${OLAP_DB:-nkap_dwh}
+      POSTGRES_USER: ${OLAP_ADMIN_USER:-nkap_dwh_admin}
+      POSTGRES_PASSWORD: ${OLAP_ADMIN_PASSWORD:?set OLAP_ADMIN_PASSWORD in .env}
+      OLAP_SINK_PASSWORD: ${OLAP_SINK_PASSWORD:?set OLAP_SINK_PASSWORD in .env}
+    volumes:
+      # Postgres 18+ layout: data lives in /var/lib/postgresql/18/docker, so mount the parent
+      - olap-db-data:/var/lib/postgresql
+      # Runs only when the data volume is empty (first start)
+      - ./olap-db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      # For dbt, psql and DBeaver from the host. Localhost only.
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [olap]
+
+networks:
+  olap: {}
+  oltp:
+    external: true
+    name: ${OLTP_NETWORK:-nkap_default}
+
+volumes:
+  kafka-data:
+  olap-db-data:

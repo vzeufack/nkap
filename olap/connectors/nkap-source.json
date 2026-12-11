@@ -1,0 +1,36 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "tasks.max": "1",
+
+  "database.hostname": "${file:/opt/secrets/connect.properties:oltp_host}",
+  "database.port": "5432",
+  "database.dbname": "${file:/opt/secrets/connect.properties:oltp_db}",
+  "database.user": "${file:/opt/secrets/connect.properties:oltp_user}",
+  "database.password": "${file:/opt/secrets/connect.properties:oltp_password}",
+  "topic.prefix": "nkap",
+
+  "plugin.name": "pgoutput",
+  "slot.name": "nkap_dbz_slot",
+  "publication.name": "nkap_dbz_pub",
+  "publication.autocreate.mode": "disabled",
+
+  "table.include.list": "public.app_user,public.accounts,public.budget,public.budget_group,public.budget_group_mapping,public.category,public.budget_category,public.transactions",
+  "column.exclude.list": "public.app_user.password,public.accounts.financial_institution_id",
+
+  "snapshot.mode": "initial",
+  "heartbeat.interval.ms": "10000",
+
+  "transforms": "unwrap,ts,rename",
+
+  "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+  "transforms.unwrap.add.fields": "op,source.ts_ms,source.lsn",
+  "transforms.unwrap.delete.tombstone.handling.mode": "rewrite",
+
+  "transforms.ts.type": "org.apache.kafka.connect.transforms.TimestampConverter$Value",
+  "transforms.ts.field": "__source_ts_ms",
+  "transforms.ts.target.type": "Timestamp",
+
+  "transforms.rename.type": "org.apache.kafka.connect.transforms.ReplaceField$Value",
+  "transforms.rename.renames": "__op:operation_type,__source_ts_ms:cdc_ts,__source_lsn:cdc_lsn",
+  "transforms.rename.exclude": "__deleted"
+}
