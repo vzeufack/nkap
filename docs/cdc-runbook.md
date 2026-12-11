@@ -98,12 +98,13 @@ The sink stops if an event has a column bronze doesn't. Add the column to the br
 
 ## Full reset
 
-Use this when the slot was invalidated or the OLTP database was replaced. It **deletes all bronze history** and starts again from a snapshot of the current data.
+Use this when the slot was invalidated or the OLTP database was replaced. Bronze keeps its history. The new snapshot is appended as `r` rows, and changes made while the pipeline was broken are lost.
 
 ```bash
-# 1. Wipe Kafka, the connectors and the warehouse
+# 1. Wipe Kafka and the connectors. Keep the warehouse volume: no -v.
 cd <repo>/olap
-docker compose -f docker-compose.olap.yml --env-file .env down -v
+docker compose -f docker-compose.olap.yml --env-file .env down
+docker volume rm nkap-olap_kafka-data
 
 # 2. Drop the old slot
 cd <repo>/oltp
@@ -112,12 +113,46 @@ docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SEL
 
 Then do steps 2 to 4 of [First-time setup](#first-time-setup), keeping your existing `.env` and `secrets.properties`.
 
+To start bronze from scratch as well, add `docker volume rm nkap-olap_olap-db-data` to step 1. This deletes all bronze history.
+
+## Backups
+
+`<repo>/oltp/backup.sh` runs from cron every night. It dumps both databases to `~/nkap-backups/`, keeps them for 31 days and copies them to OneDrive:
+
+- `nkap_<date>.sql.gz`: the app database
+- `nkap_dwh_<date>.sql.gz`: the warehouse. Bronze is the only copy of the change history, so it can't be rebuilt from the app database.
+
+The warehouse dump is skipped if `olap/.env` doesn't exist. If it fails, the app backup still goes to OneDrive and the script exits 1.
+
+## Restoring the warehouse
+
+Restore the warehouse when it is lost or corrupted. Changes made between the dump and the restore are lost. The re-snapshot in step 3 adds the current state back as `r` rows.
+
+1. Stop the sink and drop the slot: do steps 1 and 2 of [Full reset](#full-reset).
+2. Recreate the warehouse and load the dump:
+
+   ```bash
+   cd <repo>/olap
+   docker compose -f docker-compose.olap.yml --env-file .env up -d olap-db
+   docker compose -f docker-compose.olap.yml --env-file .env exec olap-db sh -c \
+     'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+   gunzip -c ~/nkap-backups/nkap_dwh_<date>.sql.gz | \
+     docker compose -f docker-compose.olap.yml --env-file .env exec -T olap-db \
+       sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1'
+   docker compose -f docker-compose.olap.yml --env-file .env exec olap-db sh -c \
+     'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "GRANT CONNECT ON DATABASE \"$POSTGRES_DB\" TO cdc_sink;"'
+   ```
+
+   The dump holds the table grants but not the database-level `CONNECT`, so the last command adds it back. If the volume was lost too, the container recreates `cdc_sink` the first time it starts.
+
+3. Do steps 2 to 4 of [First-time setup](#first-time-setup).
+
 ## Restoring a backup on a test machine
 
 This puts real financial data on that machine. Keep its disk encrypted and delete the downloaded file afterwards.
 
 1. Copy the backup over: `scp <server>:~/nkap-backups/<file>.sql.gz ~/Downloads/`
-2. Do steps 1 and 2 of [Full reset](#full-reset). Postgres won't drop a database that still has a replication slot.
+2. Do steps 1 and 2 of [Full reset](#full-reset). Postgres won't drop a database that still has a replication slot. Also remove `nkap-olap_olap-db-data`, or [restore the server's warehouse dump](#restoring-the-warehouse) at step 4, so that local test history isn't mixed with the server's.
 3. Recreate the database and load the backup:
 
    ```bash
