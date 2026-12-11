@@ -43,6 +43,10 @@ docker compose up --build
 
 Then visit `http://localhost:8080`.
 
+## Change data capture (OLAP)
+
+`olap/` holds the pipeline that streams changes from the app's database into a separate warehouse database (Debezium, Kafka, Postgres). Setup, backup restore and reset steps are in [docs/cdc-runbook.md](docs/cdc-runbook.md).
+
 ## Database migrations
 
 Flyway migrations live in `src/main/resources/db/migration/` (currently `V1__init.sql`). Flyway only runs in the `prod` profile — the default/dev profile relies on `ddl-auto=update`, and the `test` profile uses `ddl-auto=create-drop`.

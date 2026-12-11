@@ -13,7 +13,7 @@ services:
       - max_wal_senders=4
       # Safety cap: if the connector is down long enough for the slot to hold back
       # more than 2GB of WAL, Postgres invalidates the slot instead of filling the disk.
-      # The cost: you then have to re-snapshot (README "Full reset").
+      # The cost: you then have to re-snapshot (docs/cdc-runbook.md "Full reset").
       - -c
       - max_slot_wal_keep_size=2GB
     restart: unless-stopped
